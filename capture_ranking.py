@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Game Ranking List Screenshot Capture Tool
+游戏排行榜截图工具
 
-Locates a game ranking list window on screen by matching a title bar
-template image, then captures data columns page by page using arrow
-button clicks for navigation.
+通过模板匹配定位屏幕上的排行榜窗口标题栏，然后逐页截取排名数据列。
+页面导航依靠监测箭头中间的页数变化来自动触发截取。
 
-Usage:
-    python capture_ranking.py          # Debug mode: verify positioning, 1 test page
-    python capture_ranking.py --full   # Full mode: capture 10 pages
+用法：
+    python capture_ranking.py          # 调试模式：验证定位，截取1张测试页
+    python capture_ranking.py --full   # 完整模式：截取全部12页
 """
 
 import pyautogui
@@ -21,83 +20,81 @@ import ctypes
 from datetime import datetime
 
 # ============================================================
-# CONFIGURATION
+# 配置参数
 # ============================================================
 
-# Directory containing template images
+# 模板图片所在目录
 FEATURE_DIR = "feature"
 
-# Template image filenames
-TITLE_FILE = "title"          # auto-detects .png/.jpg
+# 模板文件名
+TITLE_FILE = "title"          # 自动检测 .png/.jpg 后缀
 ARROW_LEFT_FILE = "arrow_left.png"
 ARROW_RIGHT_FILE = "arrow_right.png"
 
-# ---- Data area geometry ----
-# All values are relative to the title bar position found on screen.
-# Derived from panorama.png analysis:
-#   Title in panorama: (955, 10), size 170x35  -> bottom at y=45
-#   Data rows start at y=80, end at y=800  (10 visible rows, bottom row is
-#   the player's own data for comparison and should be excluded)
-#   Table spans x=[40, 1110] with 6 columns:
-#     Col1: 排名      center ~x=73
-#     Col2: 名字      center ~x=221
-#     Col3: 所属大陆   center ~x=417  (not captured)
-#     Col4: 最高战斗力  center ~x=616  <-- this is what we want
-#     Col5: 称号      center ~x=839  (not captured)
-#     Col6: 擅长英雄   center ~x=1024 (not captured)
+# ---- 数据区域几何参数 ----
+# 所有数值均为相对于屏幕上找到的标题栏位置的偏移量。
+# 基于 panorama.png 分析得出：
+#   Panorama 中标题栏位置：(955, 10), 尺寸 170x35 -> 底部 y=45
+#   数据行从 y=80 开始，到 y=800 结束（10行可见，最后一行是玩家自己的数据，需排除）
+#   表格跨度 x=[40, 1110]，共6列：
+#     Col1: 排名      中心 ~x=73
+#     Col2: 名字      中心 ~x=221
+#     Col3: 所属大陆   中心 ~x=417  （不截取）
+#     Col4: 最高战斗力  中心 ~x=616  <-- 需要截取
+#     Col5: 称号      中心 ~x=839  （不截取）
+#     Col6: 擅长英雄   中心 ~x=1024 （不截取）
 
-# Offset from title BOTTOM to first data row
+# 从标题栏底部到第一行数据的偏移量
 DATA_TOP_OFFSET = 35
 
-# Data capture area: left edge relative to title LEFT edge
+# 数据截取区域左边缘（相对于标题栏左边缘的偏移）
 DATA_LEFT_OFFSET = -945
 
-# Data capture area width (covers 3 columns: rank, name, power)
+# 数据截取区域宽度（覆盖3列：排名、名字、战力）
 DATA_WIDTH = 730
 
-# Data capture area height (9 data rows, excluding player's own row at bottom)
+# 数据截取区域高度（9行数据，排除底部玩家自己的那一行）
 DATA_HEIGHT = 650
 
-# ---- Column sub-regions within the capture area ----
-# Each column is defined as (left_offset, width) relative to the
-# capture area's top-left corner.  Set width=0 to skip a column.
-# Offsets from data left edge (panorama x=40, now shifted left 30px):
-#   Col1 (排名):      center 73  -> offset ~0-120
-#   Col2 (名字):      center 221 -> offset ~140-315
-#   Col4 (最高战斗力):  center 616 -> offset ~585-710
+# ---- 截取区域内各列的边界 ----
+# 每列定义为 (左偏移, 宽度)，相对于截取区域左上角。width=0 表示跳过该列。
+# 从数据区域左边缘算起的偏移量（panorama 中 x=40，已向左扩展30px）：
+#   排名列：     中心 73  -> 偏移 ~0-120
+#   名字列：     中心 221 -> 偏移 ~140-315
+#   最高战斗力列： 中心 616 -> 偏移 ~585-710
 COLUMNS = {
     "rank":  {"left": 0,   "width": 120, "label": "Rank"},
     "name":  {"left": 110, "width": 205, "label": "Name"},
     "power": {"left": 585, "width": 125, "label": "Power"},
 }
 
-# ---- Arrow positions ----
-# Relative to title position (from panorama analysis):
-#   Left arrow:  x_offset = -533, y_from_title_bottom = 781
-#   Right arrow: x_offset = -279, y_from_title_bottom = 775
-# On screen, we search for arrows in a region around the expected position.
-ARROW_SEARCH_MARGIN = 60  # px around expected position to search for arrow
+# ---- 箭头位置 ----
+# 相对于标题栏位置的偏移量（基于 panorama 分析）：
+#   左箭头：  x偏移 = -533, 标题栏底部下方 781
+#   右箭头：  x偏移 = -279, 标题栏底部下方 775
+# 实际查找时，在预期位置周围搜索箭头。
+ARROW_SEARCH_MARGIN = 60  # 在预期位置周围搜索箭头的范围（像素）
 
-# ---- Timing ----
-CLICK_WAIT = 0.5       # pause after clicking an arrow
-PAGE_WAIT = 1.0        # pause for page transition animation
+# ---- 计时参数 ----
+CLICK_WAIT = 0.5       # 点击箭头后的暂停时间
+PAGE_WAIT = 1.0        # 页面切换动画的等待时间
 
-# ---- Page number monitoring (between arrows) ----
+# ---- 页数监测（箭头中间） ----
 PAGE_NUMBER_WIDTH = 120
 PAGE_NUMBER_HEIGHT = 30
-PAGE_CHANGE_THRESHOLD = 80000  # pixel diff threshold for page flip detection
+PAGE_CHANGE_THRESHOLD = 80000  # 检测翻页的像素差异阈值
 
-# ---- Capture ----
+# ---- 截取参数 ----
 TOTAL_PAGES = 12
 OUTPUT_DIR = "screenshots"
 
-# ---- Template matching ----
-CONFIDENCE = 0.8        # for title matching
-ARROW_CONFIDENCE = 0.85  # for arrow matching
+# ---- 模板匹配参数 ----
+CONFIDENCE = 0.8        # 标题栏匹配置信度
+ARROW_CONFIDENCE = 0.85  # 箭头匹配置信度
 
 
 # ============================================================
-# HELPERS
+# 工具函数
 # ============================================================
 
 def log(msg: str):
@@ -107,7 +104,7 @@ def log(msg: str):
 
 
 def resolve_image_path(basename: str) -> str | None:
-    """Find an image file: tries feature/ dir first, then cwd."""
+    """查找图片文件：先在 feature/ 目录找，再找当前目录。"""
     base, _ = os.path.splitext(basename)
     for ext in (".png", ".jpg", ".jpeg"):
         for d in (FEATURE_DIR, "."):
@@ -120,15 +117,14 @@ def resolve_image_path(basename: str) -> str | None:
 def match_template(screenshot: Image.Image, template_path: str,
                    confidence: float, search_region: tuple | None = None):
     """
-    Find a template image within a screenshot.
-    If search_region is given as (left, top, width, height), only search
-    within that region (much faster).
-    Returns pyautogui Box(left, top, width, height) or None.
+    在截图中查找模板图片。
+    如果指定了 search_region（左, 上, 宽, 高），则只在该区域内搜索（速度更快）。
+    返回 pyautogui Box(left, top, width, height) 或 None。
     """
     template = Image.open(template_path)
     if search_region is not None:
         sx, sy, sw, sh = search_region
-        # Clamp to screenshot bounds
+        # 限制在截图范围内
         sx = max(0, int(sx))
         sy = max(0, int(sy))
         sw = min(int(sw), screenshot.width - sx)
@@ -142,7 +138,7 @@ def match_template(screenshot: Image.Image, template_path: str,
             return None
         if loc is None:
             return None
-        # Offset back to full-screen coordinates
+        # 偏移回全屏坐标
         return Box(loc.left + sx, loc.top + sy, loc.width, loc.height)
     else:
         try:
@@ -152,28 +148,28 @@ def match_template(screenshot: Image.Image, template_path: str,
 
 
 def to_ints(*values) -> tuple:
-    """Convert all values to Python int (opencv may return numpy ints)."""
+    """将所有值转换为 Python int（opencv 可能返回 numpy int）。"""
     return tuple(int(v) for v in values)
 
 
 def capture_region(region: tuple, filepath: str):
-    """Capture a screen region and save to file."""
+    """截取屏幕指定区域并保存到文件。"""
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
     region = to_ints(*region)
     img = pyautogui.screenshot(region=region)
     img.save(filepath)
-    log(f"  Saved: {filepath}  ({img.size[0]}x{img.size[1]}px)")
+    log(f"  已保存: {filepath}  ({img.size[0]}x{img.size[1]}px)")
 
 
 # ============================================================
-# GEOMETRY CALCULATION
+# 几何计算
 # ============================================================
 
 def calc_regions(title_loc):
     """
-    Given the title bar location on screen, compute all derived regions.
-    Returns a dict with keys: data, arrows_left_expected, arrows_right_expected,
-    and per-column capture regions.
+    根据标题栏位置计算所有衍生区域。
+    返回字典，包含：data（数据区）、arrows_left_expected（左箭头预期位置）、
+    arrows_right_expected（右箭头预期位置）、columns（各列截取区域）。
     """
     tx = int(title_loc.left)
     ty = int(title_loc.top)
@@ -183,22 +179,22 @@ def calc_regions(title_loc):
 
     regions = {}
 
-    # Data capture area (full width covering all 3 columns)
+    # 数据截取区域（覆盖全部3列的完整宽度）
     data_left = tx + DATA_LEFT_OFFSET
     data_top = title_bottom + DATA_TOP_OFFSET
     regions["data"] = (data_left, data_top, DATA_WIDTH, DATA_HEIGHT)
 
-    # Expected arrow positions (center of search area)
+    # 箭头预期位置（搜索区域的中心）
     regions["arrow_left_expected"] = (
-        tx + (-533),                    # x center
-        title_bottom + 781,             # y center
+        tx + (-533),                    # x 中心
+        title_bottom + 781,             # y 中心
     )
     regions["arrow_right_expected"] = (
-        tx + (-279),                    # x center
-        title_bottom + 775,             # y center
+        tx + (-279),                    # x 中心
+        title_bottom + 775,             # y 中心
     )
 
-    # Per-column capture regions (relative to the data capture area)
+    # 各列截取区域（相对于数据截取区域）
     regions["columns"] = {}
     for col_key, col_cfg in COLUMNS.items():
         if col_cfg["width"] <= 0:
@@ -215,28 +211,28 @@ def calc_regions(title_loc):
 def find_arrow(screenshot: Image.Image, arrow_file: str,
                expected_xy: tuple, title_loc) -> tuple | None:
     """
-    Find an arrow button on screen.
-    Searches in a region around the expected position (derived from panorama).
-    Falls back to full-screen search if not found in the expected region.
+    在屏幕上查找箭头按钮。
+    先在预期位置（基于 panorama 分析）附近搜索，找不到再全屏搜索。
+    返回箭头中心点坐标 (x, y) 或 None。
     """
     arrow_path = resolve_image_path(arrow_file)
     if not arrow_path:
-        log(f"  ERROR: Arrow image '{arrow_file}' not found!")
+        log(f"  错误: 找不到箭头图片 '{arrow_file}'!")
         return None
 
     ex, ey = int(expected_xy[0]), int(expected_xy[1])
     margin = ARROW_SEARCH_MARGIN
 
-    # Try searching in the expected region first
+    # 先在预期区域搜索
     search_rect = (ex - margin, ey - margin, margin * 2, margin * 2)
     result = match_template(screenshot, arrow_path, ARROW_CONFIDENCE, search_rect)
 
     if result is None:
-        log(f"  Arrow not found in expected region, trying full screen...")
+        log(f"  箭头未在预期区域找到，尝试全屏搜索...")
         result = match_template(screenshot, arrow_path, ARROW_CONFIDENCE)
 
     if result is not None:
-        # Return center point
+        # 返回中心点
         return (int(result.left + result.width // 2),
                 int(result.top + result.height // 2))
 
@@ -244,7 +240,7 @@ def find_arrow(screenshot: Image.Image, arrow_file: str,
 
 
 def get_page_number_region(arrow_left_pt: tuple, arrow_right_pt: tuple) -> tuple:
-    """Calculate the page number region centered between two arrow buttons."""
+    """计算两个箭头中间的页数显示区域。"""
     cx = (int(arrow_left_pt[0]) + int(arrow_right_pt[0])) // 2
     cy = (int(arrow_left_pt[1]) + int(arrow_right_pt[1])) // 2
     return (cx - PAGE_NUMBER_WIDTH // 2, cy - PAGE_NUMBER_HEIGHT // 2,
@@ -253,14 +249,14 @@ def get_page_number_region(arrow_left_pt: tuple, arrow_right_pt: tuple) -> tuple
 
 def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
     """
-    Monitor a screen region and return True when its content changes significantly.
-    Polls every 0.5s, gives up after timeout seconds.
-    Also exits if mouse moves to (0,0) (pyautogui failsafe).
+    监控屏幕指定区域，内容发生显著变化时返回 True。
+    每 0.5 秒检查一次，超时后返回 False。
+    如果鼠标移到 (0,0) 则触发 pyautogui 安全退出。
     """
     import numpy as np
     rx, ry, rw, rh = [int(v) for v in region]
-    log(f"  Monitoring page number region ({rw}x{rh}px)...")
-    # Take reference after a short settle
+    log(f"  正在监测页数区域 ({rw}x{rh}px)...")
+    # 短暂稳定后截取参考图
     time.sleep(0.3)
     ref = pyautogui.screenshot(region=(rx, ry, rw, rh))
     ref_arr = np.array(ref).astype(int)
@@ -268,10 +264,10 @@ def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
     last_diff = 0
     while time.time() - start < timeout:
         time.sleep(0.5)
-        # Check failsafe
+        # 检查安全退出
         mx, my = pyautogui.position()
         if mx == 0 and my == 0:
-            log("  Failsafe triggered (mouse at 0,0). Aborting.")
+            log("  触发安全退出（鼠标在 0,0）。")
             sys.exit(1)
         cur = pyautogui.screenshot(region=(rx, ry, rw, rh))
         cur_arr = np.array(cur).astype(int)
@@ -280,52 +276,52 @@ def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
             log(f"  diff={diff}")
             last_diff = diff
         if diff > PAGE_CHANGE_THRESHOLD:
-            log(f"  Page flip detected! (diff={diff} > {PAGE_CHANGE_THRESHOLD})")
+            log(f"  检测到翻页! (diff={diff} > {PAGE_CHANGE_THRESHOLD})")
             return True
-    log(f"  WARNING: Timeout waiting for page flip after {timeout}s")
+    log(f"  警告: 等待翻页超时 ({timeout}秒)")
     return False
 
 
 # ============================================================
-# DEBUG OVERLAY
+# 调试标注图
 # ============================================================
 
 def draw_debug_overlay(full_img: Image.Image, title_loc, regions: dict,
                        arrow_left_pt, arrow_right_pt, page_num_region=None):
     """
-    Draw colored overlays on the full screenshot:
-      Green   = matched title bar
-      Red     = data capture area (3 columns combined)
-      Blue    = individual column boundaries
-      Yellow  = arrow button matches
-      Cyan    = arrow search regions
-      Magenta = page number monitoring region
+    在全屏截图上绘制彩色标注：
+      绿色   = 匹配到的标题栏
+      红色   = 数据截取区域（3列合并）
+      蓝色   = 各列边界
+      黄色   = 箭头匹配位置
+      青色   = 箭头搜索区域
+      品红色 = 页数监测区域
     """
     overlay = full_img.copy()
     draw = ImageDraw.Draw(overlay)
 
-    # Green - title match
+    # 绿色 - 标题栏匹配
     draw.rectangle(
         [title_loc.left, title_loc.top,
          title_loc.left + title_loc.width, title_loc.top + title_loc.height],
         outline="green", width=4,
     )
 
-    # Red - full data capture area
+    # 红色 - 完整数据截取区域
     dx, dy, dw, dh = regions["data"]
     draw.rectangle([dx, dy, dx + dw, dy + dh], outline="red", width=4)
 
-    # Blue - individual column boundaries
+    # 蓝色 - 各列边界
     for col_key, col_region in regions["columns"].items():
         cx, cy, cw, ch = col_region
         draw.rectangle([cx, cy, cx + cw, cy + ch], outline="blue", width=2)
 
-    # Cyan - arrow search regions
+    # 青色 - 箭头搜索区域
     for ax, ay in [regions["arrow_left_expected"], regions["arrow_right_expected"]]:
         m = ARROW_SEARCH_MARGIN
         draw.rectangle([ax - m, ay - m, ax + m, ay + m], outline="cyan", width=2)
 
-    # Yellow cross at arrow match points
+    # 黄色十字 - 箭头匹配位置
     for pt, color in [(arrow_left_pt, "yellow"), (arrow_right_pt, "yellow")]:
         if pt is None:
             continue
@@ -334,209 +330,208 @@ def draw_debug_overlay(full_img: Image.Image, title_loc, regions: dict,
         draw.line([(px - r, py), (px + r, py)], fill=color, width=3)
         draw.line([(px, py - r), (px, py + r)], fill=color, width=3)
 
-    # Magenta - page number monitoring region
+    # 品红色 - 页数监测区域
     if page_num_region is not None:
         px, py, pw, ph = page_num_region
         draw.rectangle([px, py, px + pw, py + ph], outline="magenta", width=3)
 
     path = os.path.join(OUTPUT_DIR, "debug_marked.png")
     overlay.save(path)
-    log(f"  Saved: {path}")
-    log(f"    green=title, red=data area, blue=column splits")
-    log(f"    cyan=arrow search area, yellow+=arrow matches")
-    log(f"    magenta=page number monitoring region")
+    log(f"  已保存: {path}")
+    log(f"    绿色=标题栏, 红色=数据区域, 蓝色=列边界")
+    log(f"    青色=箭头搜索区, 黄色十字=箭头匹配")
+    log(f"    品红色=页数监测区域")
 
 
 # ============================================================
-# DEBUG MODE
+# 调试模式
 # ============================================================
 
 def run_debug_mode():
     log("=" * 55)
-    log("  DEBUG MODE - verify title, arrows, data region")
+    log("  调试模式 - 验证标题栏、箭头、数据区域定位")
     log("=" * 55)
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # 1. Full screenshot
-    log("Step 1/6: Taking full-screen screenshot...")
+    # 1. 全屏截图
+    log("步骤 1/6: 截取全屏...")
     full = pyautogui.screenshot()
     full.save(os.path.join(OUTPUT_DIR, "debug_fullscreen.png"))
-    log(f"  Saved: debug_fullscreen.png  ({full.size[0]}x{full.size[1]}px)")
+    log(f"  已保存: debug_fullscreen.png  ({full.size[0]}x{full.size[1]}px)")
 
-    # 2. Find title
-    log("Step 2/6: Locating title bar...")
+    # 2. 查找标题栏
+    log("步骤 2/6: 定位标题栏...")
     title_path = resolve_image_path(TITLE_FILE)
     if not title_path:
-        log("ERROR: Title image not found!")
+        log("错误: 找不到标题栏图片!")
         sys.exit(1)
     title_loc = match_template(full, title_path, CONFIDENCE)
     if title_loc is None:
-        log("ERROR: Could not find title bar on screen!")
-        log("  Check: Is the ranking list window visible?")
-        log(f"  Check: debug_fullscreen.png - does the title match {title_path}?")
+        log("错误: 屏幕上找不到标题栏!")
+        log("  检查: 排行榜窗口是否可见?")
+        log(f"  检查: debug_fullscreen.png 中是否有与 {title_path} 匹配的区域?")
         sys.exit(1)
-    log(f"  Title: left={title_loc.left}, top={title_loc.top}, "
+    log(f"  标题栏: left={title_loc.left}, top={title_loc.top}, "
         f"{title_loc.width}x{title_loc.height}px")
 
-    # 3. Calculate regions
-    log("Step 3/6: Calculating data & column regions...")
+    # 3. 计算各区域
+    log("步骤 3/6: 计算数据区域和列边界...")
     regions = calc_regions(title_loc)
-    log(f"  Data area: {regions['data']}")
+    log(f"  数据区域: {regions['data']}")
     for k, v in regions["columns"].items():
-        log(f"  Column '{k}': {v}")
+        log(f"  列 '{k}': {v}")
 
-    # 4. Find arrows
-    log("Step 4/6: Locating arrow buttons...")
+    # 4. 查找箭头
+    log("步骤 4/6: 定位箭头按钮...")
     arrow_left_pt = find_arrow(full, ARROW_LEFT_FILE,
                                regions["arrow_left_expected"], title_loc)
     arrow_right_pt = find_arrow(full, ARROW_RIGHT_FILE,
                                 regions["arrow_right_expected"], title_loc)
-    log(f"  Left arrow:  {arrow_left_pt}")
-    log(f"  Right arrow: {arrow_right_pt}")
+    log(f"  左箭头:  {arrow_left_pt}")
+    log(f"  右箭头: {arrow_right_pt}")
 
     if arrow_left_pt is None or arrow_right_pt is None:
-        log("  WARNING: One or both arrows not found!")
-        log("  Make sure arrow_left.png and arrow_right.png match the current UI.")
-        log("  The script will still produce debug images for you to review.")
+        log("  警告: 一个或多个箭头未找到!")
+        log("  请确认 arrow_left.png 和 arrow_right.png 与当前界面匹配。")
+        log("  脚本仍会生成调试图片供你检查。")
 
-    # Calculate page number region for overlay
+    # 计算页数监测区域用于标注
     page_num_region = None
     if arrow_left_pt and arrow_right_pt:
         page_num_region = get_page_number_region(arrow_left_pt, arrow_right_pt)
-        log(f"  Page number region: {page_num_region}")
+        log(f"  页数区域: {page_num_region}")
     else:
-        log("  Page number region: N/A (arrows missing)")
+        log("  页数区域: 无法计算（箭头缺失）")
 
-    # 5. Draw overlay
-    log("Step 5/6: Drawing debug overlay...")
+    # 5. 绘制标注图
+    log("步骤 5/6: 绘制调试标注图...")
     draw_debug_overlay(full, title_loc, regions, arrow_left_pt, arrow_right_pt,
                        page_num_region)
 
-    # 6. Capture test page
-    log("Step 6/6: Capturing test page...")
+    # 6. 截取测试页
+    log("步骤 6/6: 截取测试页...")
     data_region = regions["data"]
-    # Click to focus
+    # 点击聚焦窗口
     cx = data_region[0] + data_region[2] // 2
     cy = data_region[1] + data_region[3] // 2
     pyautogui.click(int(cx), int(cy))
     time.sleep(0.3)
 
-    # Capture full data area
+    # 截取完整数据区域
     capture_region(data_region, os.path.join(OUTPUT_DIR, "test_page.png"))
 
-    # Also capture individual columns
+    # 截取各列
     for col_key, col_region in regions["columns"].items():
         fname = os.path.join(OUTPUT_DIR, f"test_col_{col_key}.png")
         capture_region(col_region, fname)
 
     log("")
     log("=" * 55)
-    log("  DEBUG COMPLETE - please review screenshots/")
+    log("  调试完成 - 请检查 screenshots/ 目录")
     log("=" * 55)
     log("")
-    log("  Files to check:")
-    log("    1. debug_fullscreen.png - your entire screen")
-    log("    2. debug_marked.png     - overlay with all markers")
-    log("       green=title, red=data area, blue=columns")
-    log("       cyan=arrow search region, yellow cross=arrow match")
-    log("    3. test_page.png        - full data capture (3 cols)")
-    log("    4. test_col_rank.png    - rank column only")
-    log("    5. test_col_name.png    - name column only")
-    log("    6. test_col_power.png   - power column only")
+    log("  待检查文件:")
+    log("    1. debug_fullscreen.png - 全屏截图")
+    log("    2. debug_marked.png     - 标注图（含所有标记）")
+    log("       绿色=标题栏, 红色=数据区域, 蓝色=列边界")
+    log("       青色=箭头搜索区, 黄色十字=箭头匹配")
+    log("    3. test_page.png        - 完整数据截取（3列）")
+    log("    4. test_col_rank.png    - 排名列")
+    log("    5. test_col_name.png    - 名字列")
+    log("    6. test_col_power.png   - 战力列")
     log("")
-    log("  If anything is misaligned, adjust the values at the top")
-    log("  of this script and re-run debug mode.")
+    log("  如果位置有偏差，修改脚本顶部的参数后重新运行调试模式。")
     log("")
-    log("  When ready for full capture, type: --full")
+    log("  确认无误后运行: --full")
     log("")
 
 
 # ============================================================
-# FULL MODE
+# 完整模式
 # ============================================================
 
 def run_full_mode():
     log("=" * 55)
-    log(f"  FULL MODE - capturing {TOTAL_PAGES} pages")
+    log(f"  完整模式 - 共 {TOTAL_PAGES} 页")
     log("=" * 55)
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Locate title
-    log("Locating title bar...")
+    # 定位标题栏
+    log("正在定位标题栏...")
     full = pyautogui.screenshot()
     title_path = resolve_image_path(TITLE_FILE)
     title_loc = match_template(full, title_path, CONFIDENCE)
     if title_loc is None:
-        log("ERROR: Title not found!")
+        log("错误: 找不到标题栏!")
         sys.exit(1)
 
     regions = calc_regions(title_loc)
-    log(f"Data region: {regions['data']}")
+    log(f"数据区域: {regions['data']}")
 
-    # Find arrows once before the loop
-    log("Locating arrows...")
+    # 查找箭头
+    log("正在定位箭头...")
     arrow_left_pt = find_arrow(full, ARROW_LEFT_FILE,
                                 regions["arrow_left_expected"], title_loc)
     arrow_right_pt = find_arrow(full, ARROW_RIGHT_FILE,
                                 regions["arrow_right_expected"], title_loc)
     if arrow_right_pt is None:
-        log("ERROR: Right arrow not found. Cannot navigate pages.")
+        log("错误: 找不到右箭头，无法翻页。")
         sys.exit(1)
     if arrow_left_pt is None:
-        # Fallback: estimate left arrow position based on right arrow
+        # 备选：根据右箭头位置估算左箭头
         arrow_left_pt = (arrow_right_pt[0] - 254, arrow_right_pt[1])
-        log(f"Left arrow not found, estimated: {arrow_left_pt}")
+        log(f"左箭头未找到，已估算位置: {arrow_left_pt}")
     else:
-        log(f"Left arrow:  {arrow_left_pt}")
-    log(f"Right arrow: {arrow_right_pt}")
+        log(f"左箭头:  {arrow_left_pt}")
+    log(f"右箭头: {arrow_right_pt}")
 
-    # Calculate page number monitoring region
+    # 计算页数监测区域
     page_num_region = get_page_number_region(arrow_left_pt, arrow_right_pt)
-    log(f"Page number region: {page_num_region}")
+    log(f"页数监测区域: {page_num_region}")
 
     log("")
-    log("  >>> The game blocks simulated clicks. <<<")
-    log("  >>> Click the RIGHT ARROW in the game when you see 'Waiting...' <<<")
+    log("  >>> 游戏屏蔽了模拟点击。 <<<")
+    log("  >>> 看到提示后，请手动点击游戏中的右箭头! <<<")
     log("")
 
     for page in range(1, TOTAL_PAGES + 1):
-        log(f"--- Page {page}/{TOTAL_PAGES} ---")
+        log(f"--- 第 {page}/{TOTAL_PAGES} 页 ---")
 
-        # Capture full data area
+        # 截取完整数据区域
         capture_region(regions["data"],
                        os.path.join(OUTPUT_DIR, f"page_{page:02d}.png"))
 
-        # Capture individual columns
+        # 截取各列
         for col_key, col_region in regions["columns"].items():
             capture_region(col_region,
                            os.path.join(OUTPUT_DIR, f"page_{page:02d}_{col_key}.png"))
 
         if page < TOTAL_PAGES:
-            log(f"  [!] Click RIGHT ARROW to go to page {page+1}...")
+            log(f"  [!] 请点击右箭头翻到第 {page+1} 页...")
             wait_for_page_flip(page_num_region)
-            # Wait for page transition animation to fully complete
-            log(f"  Waiting for page to settle...")
+            # 等待翻页动画完成
+            log(f"  等待页面稳定...")
             time.sleep(1.0)
-            log(f"  Capturing...")
+            log(f"  正在截取...")
 
     log("")
     log("=" * 55)
-    log(f"  DONE! {page} pages saved to '{OUTPUT_DIR}/'")
+    log(f"  完成! 共 {page} 页已保存到 '{OUTPUT_DIR}/'")
     log("=" * 55)
 
 
 # ============================================================
-# ENTRY POINT
+# 入口
 # ============================================================
 
 def main():
-    log("PyAutoGUI FailSafe: move mouse to (0,0) to abort at any time.")
-    log(f"Templates directory: '{FEATURE_DIR}/'")
-    log(f"Columns: {[c['label'] for c in COLUMNS.values() if c['width'] > 0]}")
-    log(f"Data area: {DATA_LEFT_OFFSET}px from title left, "
-        f"{DATA_TOP_OFFSET}px below title, {DATA_WIDTH}x{DATA_HEIGHT}px")
+    log("PyAutoGUI 安全退出: 随时将鼠标移到屏幕左上角 (0,0) 即可中止。")
+    log(f"模板目录: '{FEATURE_DIR}/'")
+    log(f"截取列: {[c['label'] for c in COLUMNS.values() if c['width'] > 0]}")
+    log(f"数据区域: 标题栏左侧 {DATA_LEFT_OFFSET}px, 标题栏下方 {DATA_TOP_OFFSET}px, "
+        f"{DATA_WIDTH}x{DATA_HEIGHT}px")
     log("")
 
     if len(sys.argv) > 1 and sys.argv[1] == "--full":
