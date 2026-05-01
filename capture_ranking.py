@@ -79,10 +79,10 @@ ARROW_SEARCH_MARGIN = 60  # 在预期位置周围搜索箭头的范围（像素�
 CLICK_WAIT = 0.5       # 点击箭头后的暂停时间
 PAGE_WAIT = 1.0        # 页面切换动画的等待时间
 
-# ---- 页数监测（箭头中间） ----
+# ---- 页数OCR识别（箭头中间） ----
 PAGE_NUMBER_WIDTH = 120
 PAGE_NUMBER_HEIGHT = 30
-PAGE_CHANGE_THRESHOLD = 80000  # 检测翻页的像素差异阈值
+PAGE_FLIP_TRIGGER_DIFF = 5000  # 触发OCR验证的画面变化阈值
 
 # ---- 截取参数 ----
 TOTAL_PAGES = 12
@@ -247,36 +247,66 @@ def get_page_number_region(arrow_left_pt: tuple, arrow_right_pt: tuple) -> tuple
             PAGE_NUMBER_WIDTH, PAGE_NUMBER_HEIGHT)
 
 
-def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
+# OCR引擎（延迟初始化）
+_ocr_reader = None
+
+
+def _init_ocr():
+    """初始化 easyocr 引擎（首次调用较慢）。"""
+    global _ocr_reader
+    if _ocr_reader is None:
+        import easyocr
+        log("  正在初始化 OCR 引擎（首次加载模型约需几秒）...")
+        _ocr_reader = easyocr.Reader(['en'], gpu=False)
+        log("  OCR 引擎就绪")
+    return _ocr_reader
+
+
+def read_page_number(region: tuple) -> int | None:
     """
-    监控屏幕指定区域，内容发生显著变化时返回 True。
-    每 0.5 秒检查一次，超时后返回 False。
-    如果鼠标移到 (0,0) 则触发 pyautogui 安全退出。
+    用 OCR 读取页数区域的页码数字。
+    识别 "1/12"、"10/12" 等格式，返回斜杠前的数字。
+    返回 int 或 None（识别失败）。
     """
     import numpy as np
     rx, ry, rw, rh = [int(v) for v in region]
-    log(f"  正在监测页数区域 ({rw}x{rh}px)...")
-    # 短暂稳定后截取参考图
+    img = pyautogui.screenshot(region=(rx, ry, rw, rh))
+    arr = np.array(img)
+    reader = _init_ocr()
+    results = reader.readtext(arr, allowlist='0123456789/', detail=0)
+    for text in results:
+        text = text.strip().replace(' ', '')
+        if '/' in text:
+            try:
+                return int(text.split('/')[0])
+            except ValueError:
+                pass
+    return None
+
+
+def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
+    """
+    监控页数区域像素变化。用低阈值检测画面变动，触发后返回 True。
+    如果鼠标移到 (0,0) 则触发安全退出。
+    """
+    import numpy as np
+    rx, ry, rw, rh = [int(v) for v in region]
     time.sleep(0.3)
     ref = pyautogui.screenshot(region=(rx, ry, rw, rh))
     ref_arr = np.array(ref).astype(int)
     start = time.time()
-    last_diff = 0
     while time.time() - start < timeout:
-        time.sleep(0.5)
-        # 检查安全退出
+        time.sleep(0.3)
         mx, my = pyautogui.position()
         if mx == 0 and my == 0:
-            log("  触发安全退出（鼠标在 0,0）。")
+            log("  安全退出（鼠标在 0,0）。")
             sys.exit(1)
         cur = pyautogui.screenshot(region=(rx, ry, rw, rh))
         cur_arr = np.array(cur).astype(int)
         diff = int(np.sum(np.abs(ref_arr - cur_arr)))
-        if diff != last_diff:
-            log(f"  diff={diff}")
-            last_diff = diff
-        if diff > PAGE_CHANGE_THRESHOLD:
-            log(f"  检测到翻页! (diff={diff} > {PAGE_CHANGE_THRESHOLD})")
+        if diff > PAGE_FLIP_TRIGGER_DIFF:
+            log(f"  画面变化 (diff={diff})，等待翻页完成...")
+            time.sleep(0.3)
             return True
     log(f"  警告: 等待翻页超时 ({timeout}秒)")
     return False
@@ -453,7 +483,7 @@ def run_debug_mode():
 
 def run_full_mode():
     log("=" * 55)
-    log(f"  完整模式 - 共 {TOTAL_PAGES} 页")
+    log(f"  完整模式 - 共 {TOTAL_PAGES} 页（OCR智能识别）")
     log("=" * 55)
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -480,7 +510,6 @@ def run_full_mode():
         log("错误: 找不到右箭头，无法翻页。")
         sys.exit(1)
     if arrow_left_pt is None:
-        # 备选：根据右箭头位置估算左箭头
         arrow_left_pt = (arrow_right_pt[0] - 254, arrow_right_pt[1])
         log(f"左箭头未找到，已估算位置: {arrow_left_pt}")
     else:
@@ -489,36 +518,68 @@ def run_full_mode():
 
     # 计算页数监测区域
     page_num_region = get_page_number_region(arrow_left_pt, arrow_right_pt)
-    log(f"页数监测区域: {page_num_region}")
+    log(f"页数识别区域: {page_num_region}")
+
+    # 初始化OCR（首次会下载/加载模型）
+    _init_ocr()
 
     log("")
     log("  >>> 游戏屏蔽了模拟点击。 <<<")
     log("  >>> 看到提示后，请手动点击游戏中的右箭头! <<<")
     log("")
 
-    for page in range(1, TOTAL_PAGES + 1):
-        log(f"--- 第 {page}/{TOTAL_PAGES} 页 ---")
+    captured = set()  # 已截取的页码
 
-        # 截取完整数据区域
-        capture_region(regions["data"],
-                       os.path.join(OUTPUT_DIR, f"page_{page:02d}.png"))
+    while len(captured) < TOTAL_PAGES:
+        # OCR识别当前页码
+        log("  识别当前页码...")
+        page_num = read_page_number(page_num_region)
+        if page_num is None:
+            log("  警告: 无法识别页码，1秒后重试...")
+            time.sleep(1)
+            continue
 
-        # 截取各列
-        for col_key, col_region in regions["columns"].items():
-            capture_region(col_region,
-                           os.path.join(OUTPUT_DIR, f"page_{page:02d}_{col_key}.png"))
+        log(f"  当前页码: {page_num}")
 
-        if page < TOTAL_PAGES:
-            log(f"  [!] 请点击右箭头翻到第 {page+1} 页...")
-            wait_for_page_flip(page_num_region)
-            # 等待翻页动画完成
-            log(f"  等待页面稳定...")
-            time.sleep(1.0)
-            log(f"  正在截取...")
+        if page_num in captured:
+            log(f"  >>> 第 {page_num} 页已截过，请翻页 <<<")
+        else:
+            # 截取这一页
+            log(f"--- 截取第 {page_num} 页 ---")
+            capture_region(regions["data"],
+                           os.path.join(OUTPUT_DIR, f"page_{page_num:02d}.png"))
+            for col_key, col_region in regions["columns"].items():
+                capture_region(col_region,
+                               os.path.join(OUTPUT_DIR,
+                                            f"page_{page_num:02d}_{col_key}.png"))
+            captured.add(page_num)
+            log(f"  已截取: {sorted(captured)}")
 
+        # 检查是否全部完成
+        missing = sorted(set(range(1, TOTAL_PAGES + 1)) - captured)
+        if not missing:
+            log("  全部页面已截取!")
+            break
+
+        log(f"  缺失: {missing}")
+        log(f"  [!] 请点击右箭头翻页...")
+        if not wait_for_page_flip(page_num_region):
+            log("  超时，退出。")
+            break
+        # 等待翻页动画完成
+        time.sleep(0.5)
+
+    # 最终报告
     log("")
     log("=" * 55)
-    log(f"  完成! 共 {page} 页已保存到 '{OUTPUT_DIR}/'")
+    missing = sorted(set(range(1, TOTAL_PAGES + 1)) - captured)
+    if missing:
+        log(f"  截取完成! 已截取: {sorted(captured)}")
+        log(f"  缺失页面: {missing}")
+        log(f"  请翻到缺失的页面后重新运行 --full")
+    else:
+        log(f"  全部 {TOTAL_PAGES} 页截取完成!")
+    log(f"  文件保存在 '{OUTPUT_DIR}/'")
     log("=" * 55)
 
 
