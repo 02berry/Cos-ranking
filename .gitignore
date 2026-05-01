@@ -1,0 +1,17 @@
+# IDE
+.idea/
+
+# Claude Code
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Output
+screenshots/
+
+# OS
+.DS_Store
+Thumbs.db
