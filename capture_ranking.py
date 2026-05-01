@@ -2,21 +2,20 @@
 """
 游戏排行榜截图工具
 
-通过模板匹配定位屏幕上的排行榜窗口标题栏，然后逐页截取排名数据列。
-页面导航依靠监测箭头中间的页数变化来自动触发截取。
+通过模板匹配定位屏幕上的排行榜窗口，OCR识别页数，逐页截取排名数据。
+每次运行自动清理旧截图，从当前页开始截取，自动跳过重复页，最后报告缺失页。
 
 用法：
-    python capture_ranking.py          # 调试模式：验证定位，截取1张测试页
-    python capture_ranking.py --full   # 完整模式：截取全部12页
+    python capture_ranking.py
 """
 
 import pyautogui
-from PIL import Image, ImageDraw
+from PIL import Image
 from pyscreeze import Box
 import time
 import sys
 import os
-import ctypes
+import glob as glob_mod
 from datetime import datetime
 
 # ============================================================
@@ -313,178 +312,24 @@ def wait_for_page_flip(region: tuple, timeout: float = 60.0) -> bool:
 
 
 # ============================================================
-# 调试标注图
-# ============================================================
-
-def draw_debug_overlay(full_img: Image.Image, title_loc, regions: dict,
-                       arrow_left_pt, arrow_right_pt, page_num_region=None):
-    """
-    在全屏截图上绘制彩色标注：
-      绿色   = 匹配到的标题栏
-      红色   = 数据截取区域（3列合并）
-      蓝色   = 各列边界
-      黄色   = 箭头匹配位置
-      青色   = 箭头搜索区域
-      品红色 = 页数监测区域
-    """
-    overlay = full_img.copy()
-    draw = ImageDraw.Draw(overlay)
-
-    # 绿色 - 标题栏匹配
-    draw.rectangle(
-        [title_loc.left, title_loc.top,
-         title_loc.left + title_loc.width, title_loc.top + title_loc.height],
-        outline="green", width=4,
-    )
-
-    # 红色 - 完整数据截取区域
-    dx, dy, dw, dh = regions["data"]
-    draw.rectangle([dx, dy, dx + dw, dy + dh], outline="red", width=4)
-
-    # 蓝色 - 各列边界
-    for col_key, col_region in regions["columns"].items():
-        cx, cy, cw, ch = col_region
-        draw.rectangle([cx, cy, cx + cw, cy + ch], outline="blue", width=2)
-
-    # 青色 - 箭头搜索区域
-    for ax, ay in [regions["arrow_left_expected"], regions["arrow_right_expected"]]:
-        m = ARROW_SEARCH_MARGIN
-        draw.rectangle([ax - m, ay - m, ax + m, ay + m], outline="cyan", width=2)
-
-    # 黄色十字 - 箭头匹配位置
-    for pt, color in [(arrow_left_pt, "yellow"), (arrow_right_pt, "yellow")]:
-        if pt is None:
-            continue
-        px, py = pt
-        r = 15
-        draw.line([(px - r, py), (px + r, py)], fill=color, width=3)
-        draw.line([(px, py - r), (px, py + r)], fill=color, width=3)
-
-    # 品红色 - 页数监测区域
-    if page_num_region is not None:
-        px, py, pw, ph = page_num_region
-        draw.rectangle([px, py, px + pw, py + ph], outline="magenta", width=3)
-
-    path = os.path.join(OUTPUT_DIR, "debug_marked.png")
-    overlay.save(path)
-    log(f"  已保存: {path}")
-    log(f"    绿色=标题栏, 红色=数据区域, 蓝色=列边界")
-    log(f"    青色=箭头搜索区, 黄色十字=箭头匹配")
-    log(f"    品红色=页数监测区域")
-
-
-# ============================================================
-# 调试模式
-# ============================================================
-
-def run_debug_mode():
-    log("=" * 55)
-    log("  调试模式 - 验证标题栏、箭头、数据区域定位")
-    log("=" * 55)
-
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-    # 1. 全屏截图
-    log("步骤 1/6: 截取全屏...")
-    full = pyautogui.screenshot()
-    full.save(os.path.join(OUTPUT_DIR, "debug_fullscreen.png"))
-    log(f"  已保存: debug_fullscreen.png  ({full.size[0]}x{full.size[1]}px)")
-
-    # 2. 查找标题栏
-    log("步骤 2/6: 定位标题栏...")
-    title_path = resolve_image_path(TITLE_FILE)
-    if not title_path:
-        log("错误: 找不到标题栏图片!")
-        sys.exit(1)
-    title_loc = match_template(full, title_path, CONFIDENCE)
-    if title_loc is None:
-        log("错误: 屏幕上找不到标题栏!")
-        log("  检查: 排行榜窗口是否可见?")
-        log(f"  检查: debug_fullscreen.png 中是否有与 {title_path} 匹配的区域?")
-        sys.exit(1)
-    log(f"  标题栏: left={title_loc.left}, top={title_loc.top}, "
-        f"{title_loc.width}x{title_loc.height}px")
-
-    # 3. 计算各区域
-    log("步骤 3/6: 计算数据区域和列边界...")
-    regions = calc_regions(title_loc)
-    log(f"  数据区域: {regions['data']}")
-    for k, v in regions["columns"].items():
-        log(f"  列 '{k}': {v}")
-
-    # 4. 查找箭头
-    log("步骤 4/6: 定位箭头按钮...")
-    arrow_left_pt = find_arrow(full, ARROW_LEFT_FILE,
-                               regions["arrow_left_expected"], title_loc)
-    arrow_right_pt = find_arrow(full, ARROW_RIGHT_FILE,
-                                regions["arrow_right_expected"], title_loc)
-    log(f"  左箭头:  {arrow_left_pt}")
-    log(f"  右箭头: {arrow_right_pt}")
-
-    if arrow_left_pt is None or arrow_right_pt is None:
-        log("  警告: 一个或多个箭头未找到!")
-        log("  请确认 arrow_left.png 和 arrow_right.png 与当前界面匹配。")
-        log("  脚本仍会生成调试图片供你检查。")
-
-    # 计算页数监测区域用于标注
-    page_num_region = None
-    if arrow_left_pt and arrow_right_pt:
-        page_num_region = get_page_number_region(arrow_left_pt, arrow_right_pt)
-        log(f"  页数区域: {page_num_region}")
-    else:
-        log("  页数区域: 无法计算（箭头缺失）")
-
-    # 5. 绘制标注图
-    log("步骤 5/6: 绘制调试标注图...")
-    draw_debug_overlay(full, title_loc, regions, arrow_left_pt, arrow_right_pt,
-                       page_num_region)
-
-    # 6. 截取测试页
-    log("步骤 6/6: 截取测试页...")
-    data_region = regions["data"]
-    # 点击聚焦窗口
-    cx = data_region[0] + data_region[2] // 2
-    cy = data_region[1] + data_region[3] // 2
-    pyautogui.click(int(cx), int(cy))
-    time.sleep(0.3)
-
-    # 截取完整数据区域
-    capture_region(data_region, os.path.join(OUTPUT_DIR, "test_page.png"))
-
-    # 截取各列
-    for col_key, col_region in regions["columns"].items():
-        fname = os.path.join(OUTPUT_DIR, f"test_col_{col_key}.png")
-        capture_region(col_region, fname)
-
-    log("")
-    log("=" * 55)
-    log("  调试完成 - 请检查 screenshots/ 目录")
-    log("=" * 55)
-    log("")
-    log("  待检查文件:")
-    log("    1. debug_fullscreen.png - 全屏截图")
-    log("    2. debug_marked.png     - 标注图（含所有标记）")
-    log("       绿色=标题栏, 红色=数据区域, 蓝色=列边界")
-    log("       青色=箭头搜索区, 黄色十字=箭头匹配")
-    log("    3. test_page.png        - 完整数据截取（3列）")
-    log("    4. test_col_rank.png    - 排名列")
-    log("    5. test_col_name.png    - 名字列")
-    log("    6. test_col_power.png   - 战力列")
-    log("")
-    log("  如果位置有偏差，修改脚本顶部的参数后重新运行调试模式。")
-    log("")
-    log("  确认无误后运行: --full")
-    log("")
-
-
-# ============================================================
-# 完整模式
+# 主流程
 # ============================================================
 
 def run_full_mode():
     log("=" * 55)
-    log(f"  完整模式 - 共 {TOTAL_PAGES} 页（OCR智能识别）")
+    log(f"  排行榜截图 - 共 {TOTAL_PAGES} 页（OCR智能识别）")
     log("=" * 55)
+
+    # 自动清理旧截图
+    old_files = glob_mod.glob(os.path.join(OUTPUT_DIR, "page_*.*"))
+    if old_files:
+        log(f"清理旧截图 ({len(old_files)} 个文件)...")
+        for f in old_files:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        log("  已清理")
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -589,16 +434,9 @@ def run_full_mode():
 
 def main():
     log("PyAutoGUI 安全退出: 随时将鼠标移到屏幕左上角 (0,0) 即可中止。")
-    log(f"模板目录: '{FEATURE_DIR}/'")
     log(f"截取列: {[c['label'] for c in COLUMNS.values() if c['width'] > 0]}")
-    log(f"数据区域: 标题栏左侧 {DATA_LEFT_OFFSET}px, 标题栏下方 {DATA_TOP_OFFSET}px, "
-        f"{DATA_WIDTH}x{DATA_HEIGHT}px")
     log("")
-
-    if len(sys.argv) > 1 and sys.argv[1] == "--full":
-        run_full_mode()
-    else:
-        run_debug_mode()
+    run_full_mode()
 
 
 if __name__ == "__main__":
